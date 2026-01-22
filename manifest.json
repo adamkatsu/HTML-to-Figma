@@ -1,0 +1,20 @@
+{
+  "name": "Lorem Ipsum",
+  "id": "1590271274833386132",
+  "api": "1.0.0",
+  "main": "code.js",
+  "capabilities": [],
+  "enableProposedApi": false,
+  "documentAccess": "dynamic-page",
+  "editorType": [
+    "figma",
+    "figjam"
+  ],
+  "ui": "ui.html",
+  "networkAccess": {
+    "allowedDomains": [
+      "*"
+    ],
+    "reasoning": "This plugin extracts images from HTML source code. Images can be hosted on any domain, so we need network access to fetch images from all possible URLs."
+  }
+}

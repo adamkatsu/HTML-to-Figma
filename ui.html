@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      padding: 16px;
+      margin: 0;
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    textarea {
+      width: 100%;
+      height: 200px;
+      max-height: 500px;
+      padding: 8px;
+      border: 1px solid #e5e5e5;
+      border-radius: 4px;
+      font-family: 'Monaco', 'Courier New', monospace;
+      font-size: 12px;
+      resize: vertical;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      padding: 8px 16px;
+      margin-top: 12px;
+      background: #18a0fb;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #1592e6;
+    }
+    button:disabled {
+      background: #ccc;
+      cursor: not-allowed;
+    }
+    #cancel {
+      background: #f0f0f0;
+      color: #333;
+      margin-top: 8px;
+    }
+    #cancel:hover {
+      background: #e0e0e0;
+    }
+    .info {
+      font-size: 12px;
+      color: #666;
+      margin-top: 8px;
+    }
+    .status {
+      margin-top: 12px;
+      padding: 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      display: none;
+    }
+    .status.success {
+      background: #e8f5e9;
+      color: #2e7d32;
+      display: block;
+    }
+    .status.error {
+      background: #ffebee;
+      color: #c62828;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <h2>HTML to Figma</h2>
+  <p class="info">Paste your HTML source code below. The plugin will extract text and images.</p>
+  <textarea id="htmlInput" placeholder="Paste HTML here..."></textarea>
+  <button id="extract">Extract Text & Images</button>
+  <button id="cancel">Cancel</button>
+  <div id="status" class="status"></div>
+
+  <script>
+    // Helper function to convert WebP image to PNG data URL
+    async function convertWebPToPNG(imageUrl) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous'; // Enable CORS for cross-origin images
+        
+        img.onload = function() {
+          try {
+            // Create a canvas
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            
+            // Draw the image to canvas
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            
+            // Convert canvas to PNG data URL
+            const pngDataUrl = canvas.toDataURL('image/png');
+            resolve(pngDataUrl);
+          } catch (error) {
+            console.error('Error converting WebP to PNG:', error);
+            reject(error);
+          }
+        };
+        
+        img.onerror = function(error) {
+          console.error('Error loading WebP image for conversion:', error);
+          reject(new Error('Failed to load WebP image for conversion'));
+        };
+        
+        img.src = imageUrl;
+      });
+    }
+    
+    // Helper function to check if URL is WebP
+    function isWebPUrl(url) {
+      if (!url) return false;
+      // Check by extension
+      if (url.toLowerCase().includes('.webp') || url.toLowerCase().includes('format=webp')) {
+        return true;
+      }
+      // Check Content-Type if it's a data URL
+      if (url.startsWith('data:image/webp')) {
+        return true;
+      }
+      return false;
+    }
+    
+    // Helper function to check if URL is SVG
+    function isSvgUrl(url) {
+      if (!url) return false;
+      // Check by extension
+      if (url.toLowerCase().includes('.svg') || url.toLowerCase().includes('format=svg')) {
+        return true;
+      }
+      // Check Content-Type if it's a data URL
+      if (url.startsWith('data:image/svg+xml') || url.startsWith('data:image/svg')) {
+        return true;
+      }
+      return false;
+    }
+    
+    // Helper function to fetch SVG content from URL
+    async function fetchSvgContent(url) {
+      try {
+        // Handle data URIs
+        if (url.startsWith('data:image/svg+xml')) {
+          // Extract SVG content from data URL
+          const commaIndex = url.indexOf(',');
+          if (commaIndex !== -1) {
+            const data = url.substring(commaIndex + 1);
+            // Try URL decoding first
+            try {
+              return decodeURIComponent(data);
+            } catch {
+              // If URL decode fails, return as-is (might be base64, but SVG data URLs are usually URL-encoded)
+              return data;
+            }
+          }
+        }
+        
+        // Fetch SVG from HTTP/HTTPS URL
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`Failed to fetch SVG: ${response.status} ${response.statusText}`);
+        }
+        const svgText = await response.text();
+        return svgText;
+      } catch (error) {
+        console.error('Error fetching SVG content:', error);
+        throw error;
+      }
+    }
+    
+    async function parseHTML(htmlString) {
+      // Create a temporary DOM element to parse HTML
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(htmlString, 'text/html');
+      
+      // Extract all text content
+      const texts = [];
+      const textNodes = [];
+      
+      function extractText(node, parentTag = '') {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent.trim();
+          if (text) {
+            textNodes.push({
+              text: text,
+              parentTag: parentTag
+            });
+          }
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const tagName = node.tagName.toLowerCase();
+          // Skip script, style, picture, img, svg, and other media tags
+          // These are handled separately as images/vectors
+          if (tagName !== 'script' && tagName !== 'style' && 
+              tagName !== 'picture' && tagName !== 'img' && 
+              tagName !== 'svg' && tagName !== 'source' &&
+              tagName !== 'video' && tagName !== 'audio' &&
+              tagName !== 'canvas' && tagName !== 'iframe') {
+            for (let child of node.childNodes) {
+              extractText(child, tagName);
+            }
+          }
+        }
+      }
+      
+      extractText(doc.body);
+      
+      // Extract all images
+      const images = [];
+      
+      // Helper function to decode HTML entities in URL
+      function decodeHtmlEntities(str) {
+        if (!str) return str;
+        const textarea = document.createElement('textarea');
+        textarea.innerHTML = str;
+        return textarea.value;
+      }
+      
+      // Helper function to normalize URL
+      function normalizeUrl(url) {
+        if (!url || typeof url !== 'string') return null;
+        
+        // Trim whitespace
+        url = url.trim();
+        if (!url) return null;
+        
+        // Decode HTML entities (e.g., &amp; -> &)
+        try {
+          url = decodeHtmlEntities(url);
+        } catch (e) {
+          // If decoding fails, continue with original URL
+        }
+        
+        // Handle protocol-relative URLs (//example.com)
+        if (url.startsWith('//')) {
+          return 'https:' + url;
+        }
+        
+        // Handle absolute URLs (already complete)
+        if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+          return url;
+        }
+        
+        // Handle root-relative URLs
+        if (url.startsWith('/')) {
+          const base = doc.querySelector('base');
+          if (base && base.href) {
+            try {
+              return new URL(url, base.href).href;
+            } catch {
+              return null;
+            }
+          }
+          // If no base tag, try to construct from current location (if available)
+          try {
+            // This won't work in all contexts, but worth trying
+            if (window.location && window.location.origin) {
+              return window.location.origin + url;
+            }
+          } catch {
+            // Ignore
+          }
+          return null;
+        }
+        
+        // Relative path - can't resolve without base
+        return null;
+      }
+      
+      // Extract images from <img> tags (including those inside <picture>)
+      const imgTags = doc.querySelectorAll('img');
+      console.log(`Found ${imgTags.length} img tags`);
+      
+      imgTags.forEach((img, index) => {
+        let imageUrl = null;
+        const src = img.getAttribute('src');
+        const srcset = img.getAttribute('srcset');
+        
+        console.log(`Processing img ${index + 1}:`, {
+          src: src,
+          srcset: srcset ? srcset.substring(0, 100) + '...' : null,
+          imgSrc: img.src
+        });
+        
+        // Strategy 1: Try src attribute - SIMPLIFIED
+        if (src && src.trim()) {
+          let url = src.trim();
+          // Decode HTML entities
+          url = decodeHtmlEntities(url);
+          // Handle protocol-relative URLs
+          if (url.startsWith('//')) {
+            url = 'https:' + url;
+          }
+          
+          // If URL has width parameter, try to get highest quality by increasing it
+          // Use 3000px as maximum to stay well within Figma's ~4096px dimension limits
+          url = url.replace(/[?&]width=\d+/gi, (match) => {
+            const currentWidth = parseInt(match.match(/\d+/)?.[0] || '0');
+            // Increase to 3000px if current is smaller, but don't decrease if already larger
+            const targetWidth = currentWidth < 3000 ? 3000 : Math.min(currentWidth, 3000);
+            return match.startsWith('?') ? `?width=${targetWidth}` : `&width=${targetWidth}`;
+          });
+          
+          // If it's a valid URL format, use it
+          if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+            imageUrl = url;
+            console.log(`  -> Using src (with width=2000): ${imageUrl}`);
+          }
+        }
+        
+        // Strategy 2: Try img.src property (browser-resolved)
+        if (!imageUrl && img.src && img.src.trim() && img.src !== window.location.href) {
+          let url = img.src;
+          if (url.startsWith('//')) {
+            url = 'https:' + url;
+          }
+          
+          // Adjust width parameter if present - try to get highest quality
+          url = url.replace(/[?&]width=\d+/gi, (match) => {
+            const currentWidth = parseInt(match.match(/\d+/)?.[0] || '0');
+            // Increase to 3000px if current is smaller, but don't decrease if already larger
+            const targetWidth = currentWidth < 3000 ? 3000 : Math.min(currentWidth, 3000);
+            return match.startsWith('?') ? `?width=${targetWidth}` : `&width=${targetWidth}`;
+          });
+          
+          if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+            imageUrl = url;
+            console.log(`  -> Using img.src (with width=2000): ${imageUrl}`);
+          }
+        }
+        
+        // Strategy 3: Try srcset (prefer highest quality within safe limits)
+        if (!imageUrl && srcset && srcset.trim()) {
+          const sources = srcset.split(',').map(s => s.trim()).filter(s => s.length > 0);
+          let bestUrl = null;
+          let bestSize = 0;
+          // Figma has limits on image dimensions (~4096px), but we want highest quality for scaling
+          // Use highest available resolution up to 3000px to stay well within limits
+          const maxSafeSize = 3000; // Maximum safe size, well within Figma's ~4096px limit
+          const minPreferredSize = 1200; // Minimum preferred size for good quality
+          
+          sources.forEach(source => {
+            const match = source.match(/^(.+?)\s+(\d+)(?:w|x)?$/);
+            if (match) {
+              const url = match[1].trim();
+              const size = parseInt(match[2]);
+              
+              // Prefer the largest size that's within safe limits
+              if (size <= maxSafeSize && size > bestSize) {
+                bestSize = size;
+                bestUrl = url;
+              }
+              // If no safe size found, track the largest available as fallback
+              else if (size > bestSize && bestSize === 0) {
+                bestSize = size;
+                bestUrl = url;
+              }
+            }
+          });
+          
+          // Use the best available size
+          if (bestUrl && bestUrl.trim()) {
+            let url = decodeHtmlEntities(bestUrl.trim());
+            if (url.startsWith('//')) {
+              url = 'https:' + url;
+            }
+            
+            // If URL has width parameter, use the actual selected size for maximum quality
+            const targetWidth = bestSize <= maxSafeSize ? bestSize : maxSafeSize;
+            url = url.replace(/[?&]width=\d+/gi, (match) => {
+              return match.startsWith('?') ? `?width=${targetWidth}` : `&width=${targetWidth}`;
+            });
+            
+            if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+              imageUrl = url;
+              if (bestSize > maxSafeSize) {
+                console.warn(`  -> Using large srcset (${bestSize}w, capped at ${targetWidth}px): ${imageUrl}`);
+              } else {
+                console.log(`  -> Using srcset (${bestSize}w, ${targetWidth}px): ${imageUrl}`);
+              }
+            }
+          }
+        }
+        
+        if (imageUrl) {
+          images.push({
+            url: imageUrl,
+            alt: img.getAttribute('alt') || `Image ${index + 1}`,
+            width: img.getAttribute('width') ? parseInt(img.getAttribute('width')) : null,
+            height: img.getAttribute('height') ? parseInt(img.getAttribute('height')) : null
+          });
+          console.log(`  -> Added image: ${imageUrl}`);
+        } else {
+          console.error(`  -> FAILED to extract image from img tag ${index + 1}:`, {
+            src: src,
+            srcset: srcset,
+            imgSrc: img.src,
+            outerHTML: img.outerHTML.substring(0, 300)
+          });
+        }
+      });
+      
+      console.log(`Total images extracted: ${images.length}`);
+      
+      // Also extract images from <source> elements inside <picture> tags
+      const pictureTags = doc.querySelectorAll('picture');
+      pictureTags.forEach((picture, pictureIndex) => {
+        const sources = picture.querySelectorAll('source');
+        sources.forEach((source, sourceIndex) => {
+          const srcset = source.getAttribute('srcset');
+          if (srcset) {
+            // Parse srcset to get the largest image
+            const sources = srcset.split(',').map(s => s.trim());
+            let largestUrl = null;
+            let largestSize = 0;
+            
+            sources.forEach(src => {
+              const parts = src.split(/\s+/);
+              const url = parts[0];
+              const size = parts[1] ? parseInt(parts[1]) : 0;
+              
+              if (size > largestSize) {
+                largestSize = size;
+                largestUrl = url;
+              }
+            });
+            
+            if (largestUrl) {
+              const imageUrl = normalizeUrl(largestUrl);
+              if (imageUrl) {
+                images.push({
+                  url: imageUrl,
+                  alt: `Picture Source ${pictureIndex + 1}-${sourceIndex + 1}`,
+                  width: null,
+                  height: null
+                });
+              }
+            }
+          }
+        });
+      });
+      
+      // Extract inline SVG elements (to be converted to vectors)
+      const svgs = [];
+      const svgElements = doc.querySelectorAll('svg');
+      svgElements.forEach((svg, index) => {
+        try {
+          // Get SVG dimensions
+          const width = svg.getAttribute('width') ? parseInt(svg.getAttribute('width')) : 
+                       (svg.viewBox ? parseInt(svg.viewBox.baseVal.width) : null);
+          const height = svg.getAttribute('height') ? parseInt(svg.getAttribute('height')) : 
+                        (svg.viewBox ? parseInt(svg.viewBox.baseVal.height) : null);
+          
+          // Serialize SVG to string - this will be converted to vectors in Figma
+          const serializer = new XMLSerializer();
+          const svgString = serializer.serializeToString(svg);
+          
+          svgs.push({
+            svgString: svgString,
+            alt: svg.getAttribute('aria-label') || svg.getAttribute('title') || `SVG ${index + 1}`,
+            width: width,
+            height: height
+          });
+        } catch (error) {
+          console.error('Error processing inline SVG:', error);
+        }
+      });
+      
+      // Also check for background images in style attributes
+      const elementsWithBg = doc.querySelectorAll('[style*="background-image"]');
+      elementsWithBg.forEach((el, index) => {
+        const style = el.getAttribute('style');
+        const match = style.match(/background-image:\s*url\(['"]?([^'"]+)['"]?\)/i);
+        if (match && match[1]) {
+          let imageUrl = match[1];
+          if (imageUrl.startsWith('//')) {
+            imageUrl = 'https:' + imageUrl;
+          } else if (imageUrl.startsWith('/')) {
+            const base = doc.querySelector('base');
+            if (base && base.href) {
+              imageUrl = new URL(imageUrl, base.href).href;
+            } else {
+              imageUrl = null;
+            }
+          } else if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://') && !imageUrl.startsWith('data:')) {
+            imageUrl = null;
+          }
+          
+          if (imageUrl) {
+            images.push({
+              url: imageUrl,
+              alt: `Background Image ${index + 1}`,
+              width: null,
+              height: null
+            });
+          }
+        }
+      });
+      
+      // Separate SVG images from raster images
+      // SVG images should be converted to vectors, not raster images
+      const svgImages = [];
+      const rasterImages = [];
+      
+      for (let i = 0; i < images.length; i++) {
+        if (isSvgUrl(images[i].url)) {
+          svgImages.push(images[i]);
+        } else {
+          rasterImages.push(images[i]);
+        }
+      }
+      
+      // Fetch SVG content for SVG images and add to svgs array
+      console.log(`Found ${svgImages.length} SVG images, fetching content...`);
+      for (let i = 0; i < svgImages.length; i++) {
+        const svgImage = svgImages[i];
+        console.log(`Fetching SVG content (${i + 1}/${svgImages.length}): ${svgImage.url.substring(0, 100)}...`);
+        try {
+          const svgContent = await fetchSvgContent(svgImage.url);
+          // Parse SVG to get dimensions
+          const parser = new DOMParser();
+          const svgDoc = parser.parseFromString(svgContent, 'image/svg+xml');
+          const svgElement = svgDoc.querySelector('svg');
+          
+          if (svgElement) {
+            const width = svgImage.width || 
+                         (svgElement.getAttribute('width') ? parseInt(svgElement.getAttribute('width')) : null) ||
+                         (svgElement.viewBox ? parseInt(svgElement.viewBox.baseVal.width) : null);
+            const height = svgImage.height || 
+                          (svgElement.getAttribute('height') ? parseInt(svgElement.getAttribute('height')) : null) ||
+                          (svgElement.viewBox ? parseInt(svgElement.viewBox.baseVal.height) : null);
+            
+            svgs.push({
+              svgString: svgContent,
+              alt: svgImage.alt || `SVG Image ${i + 1}`,
+              width: width,
+              height: height
+            });
+            console.log(`  -> Successfully fetched SVG content`);
+          } else {
+            console.error(`  -> Failed to parse SVG content`);
+          }
+        } catch (error) {
+          console.error(`  -> Failed to fetch SVG content:`, error);
+          // Skip this SVG image
+        }
+      }
+      
+      // Convert all WebP images to PNG before sending to plugin
+      // This is necessary because Figma's createImage API doesn't support WebP
+      // Do this AFTER all images are collected and SVG images are separated
+      console.log(`Converting WebP images to PNG...`);
+      for (let i = 0; i < rasterImages.length; i++) {
+        if (isWebPUrl(rasterImages[i].url)) {
+          console.log(`Converting WebP to PNG (${i + 1}/${rasterImages.length}): ${rasterImages[i].url.substring(0, 100)}...`);
+          try {
+            const pngDataUrl = await convertWebPToPNG(rasterImages[i].url);
+            rasterImages[i].url = pngDataUrl; // Replace WebP URL with PNG data URL
+            console.log(`  -> Successfully converted WebP to PNG`);
+          } catch (error) {
+            console.error(`  -> Failed to convert WebP to PNG, will try original URL:`, error);
+            // Keep original URL and let plugin handle the error
+          }
+        }
+      }
+      
+      return {
+        texts: textNodes,
+        images: rasterImages, // Only send raster images, SVG images are in svgs array
+        svgs: svgs
+      };
+    }
+
+    document.getElementById('extract').onclick = async () => {
+      const htmlInput = document.getElementById('htmlInput');
+      const htmlContent = htmlInput.value.trim();
+      const statusDiv = document.getElementById('status');
+      const extractBtn = document.getElementById('extract');
+      
+      if (!htmlContent) {
+        statusDiv.className = 'status error';
+        statusDiv.textContent = 'Please paste some HTML content.';
+        return;
+      }
+      
+      try {
+        extractBtn.disabled = true;
+        statusDiv.className = 'status';
+        statusDiv.textContent = 'Parsing HTML...';
+        
+        const parsed = await parseHTML(htmlContent);
+        
+        statusDiv.className = 'status success';
+        statusDiv.textContent = `Found ${parsed.texts.length} text elements, ${parsed.images.length} images, and ${parsed.svgs.length} SVGs. Processing...`;
+        
+        // Send data to plugin code
+        parent.postMessage({ 
+          pluginMessage: { 
+            type: 'extract-html', 
+            texts: parsed.texts,
+            images: parsed.images,
+            svgs: parsed.svgs
+          } 
+        }, '*');
+      } catch (error) {
+        statusDiv.className = 'status error';
+        statusDiv.textContent = 'Error parsing HTML: ' + error.message;
+        extractBtn.disabled = false;
+      }
+    };
+
+    document.getElementById('cancel').onclick = () => {
+      parent.postMessage({ pluginMessage: { type: 'cancel' } }, '*');
+    };
+
+    // Listen for messages from plugin code
+    window.onmessage = (event) => {
+      const msg = event.data.pluginMessage;
+      if (msg && msg.type === 'extraction-complete') {
+        const statusDiv = document.getElementById('status');
+        const extractBtn = document.getElementById('extract');
+        extractBtn.disabled = false;
+        statusDiv.className = 'status success';
+        const svgText = msg.svgCount > 0 ? `, and ${msg.svgCount} SVG vectors` : '';
+        statusDiv.textContent = `Successfully created ${msg.textCount} text nodes, ${msg.imageCount} images${svgText}!`;
+      } else if (msg && msg.type === 'extraction-error') {
+        const statusDiv = document.getElementById('status');
+        const extractBtn = document.getElementById('extract');
+        extractBtn.disabled = false;
+        statusDiv.className = 'status error';
+        statusDiv.textContent = 'Error: ' + msg.error;
+      }
+    };
+  </script>
+</body>
+</html>
